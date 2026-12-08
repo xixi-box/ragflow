@@ -533,8 +533,8 @@ func openDataLoaderSpan(cell map[string]any, keys ...string) int {
 	return 1
 }
 
-// openDataLoaderTableCellText gathers the text of a cell's kids, which
-// OpenDataLoader models as their own paragraphs.
+// openDataLoaderTableCellText gathers text from a cell and its descendants.
+// OpenDataLoader stores list entries under "list items", not "kids".
 func openDataLoaderTableCellText(cell map[string]any) string {
 	var parts []string
 	var walk func(any)
@@ -550,18 +550,14 @@ func openDataLoaderTableCellText(cell map[string]any) string {
 				parts = append(parts, s)
 			}
 			walk(v["kids"])
+			walk(v["list items"])
 		case []any:
 			for _, child := range v {
 				walk(child)
 			}
 		}
 	}
-	if s := strings.TrimSpace(stringValue(cell["content"])); s != "" {
-		parts = append(parts, s)
-	} else if s := strings.TrimSpace(stringValue(cell["text"])); s != "" {
-		parts = append(parts, s)
-	}
-	walk(cell["kids"])
+	walk(cell)
 	return strings.Join(parts, "\n")
 }
 

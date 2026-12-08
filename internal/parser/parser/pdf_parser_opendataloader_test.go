@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -139,6 +140,83 @@ func TestPDFParser_ParseWithResult_OpenDataLoaderNestedTable(t *testing.T) {
 	want := [][]string{{"Name", "Value"}, {"timeout", "30"}}
 	if got := td.CellTexts(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("table rows = %#v, want %#v", got, want)
+	}
+}
+
+func TestPDFParser_ParseWithResult_OpenDataLoaderNestedTableList(t *testing.T) {
+	withSSRFBypass(t)
+	const want = "Before the list\nFirst item\nNested item\nSecond item\nAfter the list"
+	for _, tc := range []struct {
+		name    string
+		column  int
+		summary string
+	}{
+		{"rendered", 1, want},
+		{"over budget", openDataLoaderTableSlotBudget + 1, ""},
+		{"over budget with repeated summary", openDataLoaderTableSlotBudget + 1, want},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/file_parse" {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"json_doc":{"number of pages":1,"kids":[
+					{"type":"table","page number":1,"content":%q,"rows":[
+					  {"type":"table row","row number":1,"cells":[
+					    {"type":"table cell","row number":1,"column number":%d,"kids":[
+					      {"type":"paragraph","content":"Before the list"},
+					      {"type":"list","numbering style":"bullet","number of list items":2,"list items":[
+					        {"type":"list item","content":"First item","kids":[
+					          {"type":"list","numbering style":"bullet","number of list items":1,"list items":[
+					            {"type":"list item","content":"Nested item","kids":[]}
+					          ]},
+					          {"type":"image","page number":1,"bounding box":[10,20,30,40],"source":"figure.png"}
+					        ]},
+					        {"type":"list item","content":"Second item","kids":[]}
+					      ]},
+					      {"type":"paragraph","content":"After the list"}
+					    ]}
+					  ]}
+					]}
+				]}}`, tc.summary, tc.column)
+			}))
+			defer server.Close()
+
+			pdf := NewPDFParser()
+			pdf.ConfigureFromSetup(map[string]any{
+				"parse_method":             "OpenDataLoader",
+				"opendataloader_apiserver": server.URL,
+			})
+			res := pdf.ParseWithResult(t.Context(), "sample.pdf", []byte("%PDF-1.4\nmock"))
+			if res.Err != nil {
+				t.Fatalf("ParseWithResult: %v", res.Err)
+			}
+			items := ItemsToMaps(res.JSON)
+			if len(items) != 2 || items[1]["doc_type_kwd"] != "image" {
+				t.Fatalf("items = %#v, want one table or text item followed by one image", items)
+			}
+			item := items[0]
+			overBudget := tc.column > openDataLoaderTableSlotBudget
+			budgetWarning := strings.Contains(strings.Join(res.Warnings, "\n"), "rendering budget")
+			if budgetWarning != overBudget {
+				t.Fatalf("warnings = %v, want rendering budget warning: %v", res.Warnings, overBudget)
+			}
+			if overBudget {
+				if item["doc_type_kwd"] != "text" || item["table"] != nil || item["text"] != want {
+					t.Fatalf("fallback item = %#v, want plain text %q", item, want)
+				}
+				return
+			}
+			td, _ := item["table"].(*entity.TableData)
+			if item["doc_type_kwd"] != "table" || td == nil {
+				t.Fatalf("item = %#v, want a structured table", item)
+			}
+			if rows := td.CellTexts(); !reflect.DeepEqual(rows, [][]string{{want}}) || td.Caption != "" {
+				t.Fatalf("rows = %#v, caption = %q; want one cell containing %q and no duplicate caption", rows, td.Caption, want)
+			}
+		})
 	}
 }
 
